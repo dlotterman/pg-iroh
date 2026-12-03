@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline sequential local Podman matrix; requires prepared public source/packages.
 
-See docs/research/version-matrix/README.md for layout and acceptance boundaries.
+See test/README.md for layout and acceptance boundaries.
 No image deletion, shared cache writes, network, CI or external resources.
 """
 import argparse
@@ -27,7 +27,7 @@ def main():
  parser.add_argument('--resume',action='store_true',help='archive failed logs and reuse an existing installed PG prefix')
  args=parser.parse_args();root=args.workspace.resolve();platform=args.platform
  fixtures=Path(__file__).resolve().parent
- name=f'pg-iroh-matrix124-{platform}-{os.getpid()}'
+ name=f'pg-iroh-matrix-{platform}-{os.getpid()}'
  output=root/platform;output.mkdir(exist_ok=True)
  results=[]
  def run(cmd,bound,log,check=True):

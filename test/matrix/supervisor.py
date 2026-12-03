@@ -26,6 +26,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('retained', type=Path)
     parser.add_argument('output', type=Path, help='new evidence directory; never overwritten')
+    parser.add_argument('--previous-results', type=Path,
+                        help='directory holding ubuntu/<version>/runtime/result.json from the earlier matrix run; required unless --fresh-inputs')
     parser.add_argument('--fresh-inputs', action='store_true',
                         help='verify new recovery manifest; no historical binary equivalence')
     parser.add_argument('--init', action='store_true',
@@ -33,10 +35,12 @@ def main():
     args = parser.parse_args()
     if args.fresh_inputs and not args.init:
         parser.error('--fresh-inputs requires --init')
+    if not args.fresh_inputs and args.previous_results is None:
+        parser.error('historical reuse requires --previous-results (or pass --fresh-inputs --init)')
     retained, out = args.retained.resolve(), args.output.resolve()
     repo = Path(__file__).resolve().parents[2]
     out.mkdir(parents=True, exist_ok=False)
-    name = f'pg-iroh-supervisor124-{os.getpid()}'
+    name = f'pg-iroh-supervisor-{os.getpid()}'
     result = {'baseline': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
               'image': IMAGES['ubuntu'], 'cells': [], 'status': 'running', 'actions': []}
     result['provenance_mode'] = 'fresh-inputs' if args.fresh_inputs else 'historical-reuse'
@@ -109,7 +113,7 @@ def main():
                 if args.fresh_inputs:
                     assert inventory == manifest['prefixes'][version]
                 else:
-                    previous = json.loads((repo/f'docs/research/version-matrix/evidence/ubuntu/{version}/runtime/result.json').read_text())
+                    previous = json.loads((args.previous_results/f'ubuntu/{version}/runtime/result.json').read_text())
                     assert digest(prefix/'bin/pg-iroh') == previous['helper_sha256']
                     assert digest(prefix/'lib/postgresql/pg_iroh.so') == previous['shim_sha256']
                 result['cells'].append({'version':version, 'retained_files_sha256':inventory,
