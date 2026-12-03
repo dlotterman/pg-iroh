@@ -26,6 +26,7 @@ earlier check. Server setup is documented for PostgreSQL 18 on Linux/glibc.
 | `test/` | Regression tests (`test/pgxs`) and integration fixtures. See `test/README.md`. |
 | `scripts/ci/` | The CI checks (`check.py`), the CI image Containerfile, and the OCI executor check. |
 | `scripts/release/` | Release artifact build, signing and verification. |
+| `.github/workflows/` | The `CI core` workflow (GitHub Actions). |
 | `docs/` | All dense documentation. `docs/README.md` is the index. |
 | `docs/examples/` | Runnable client examples (Rust, Python). |
 | `docs/research/` | One short note per topic about past experiments. |
@@ -149,5 +150,5 @@ These cost time to rediscover:
 
 - Branch from `main` and open the pull request against `main`. Keep each one to
   one topic.
-- Wait for CI to pass before merging.
+- The `CI core` check must pass before merging.
 - Say in the description what you ran, what passed, and what you did not test.

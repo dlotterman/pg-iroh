@@ -3,8 +3,15 @@
 `scripts/ci/check.py` runs formatting, Clippy with warnings denied, Rust tests,
 dependency auditing, PGXS packaging checks, and an installed-package direct smoke.
 It writes command output, exit codes, and regression artifacts under
-`ci-artifacts/`, including when a check fails. The pull-request workflow that
-runs these checks is being set up for GitHub Actions.
+`ci-artifacts/`, including when a check fails.
+
+The [CI core workflow](../../.github/workflows/ci.yml) runs these checks on every
+pull request and every push to `main`. It builds `test/package/Containerfile` and
+then `scripts/ci/Containerfile` from stdin, so the image never contains the
+checkout, and runs each check in that image with the checkout mounted at `/work`.
+A failing check does not skip the others, and the job uploads `ci-artifacts/`
+whether or not they pass. Workflow actions are pinned to commit SHAs and updated
+by Dependabot.
 
 Run an individual check in a compatible build environment with:
 
