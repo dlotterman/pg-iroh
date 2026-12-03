@@ -54,13 +54,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py audit
 
-      - name: PGXS package
+      # installed-smoke tests the helper, module and SQL files that package installs
+      # into the image, so both run in one container.
+      - name: PGXS package and installed direct smoke
         if: ${{ !cancelled() }}
-        run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py package
-
-      - name: Installed direct smoke
-        if: ${{ !cancelled() }}
-        run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py installed-smoke
+        run: |
+          docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" sh -c '
+            status=0
+            python3 scripts/ci/check.py package || status=1
+            python3 scripts/ci/check.py installed-smoke || status=1
+            exit "$status"
+          '
 
       - name: Upload check output and regression artifacts
         if: ${{ !cancelled() }}

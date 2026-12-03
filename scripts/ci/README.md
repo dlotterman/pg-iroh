@@ -9,7 +9,8 @@ The [CI core workflow](../../.github/workflows/ci.yml) runs these checks on ever
 pull request and every push to `main`. It builds `test/package/Containerfile` and
 then `scripts/ci/Containerfile` from stdin, so the image never contains the
 checkout, and runs each check in that image with the checkout mounted at `/work`.
-A failing check does not skip the others, and the job uploads `ci-artifacts/`
+`installed-smoke` runs in the same container as `package`, because it tests the files
+`package` installs. A failing check does not skip the others, and the job uploads `ci-artifacts/`
 whether or not they pass. Workflow actions are pinned to commit SHAs and updated
 by Dependabot.
 
