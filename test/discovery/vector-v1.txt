@@ -1,0 +1,20 @@
+Seed (32 bytes hex): 0101010101010101010101010101010101010101010101010101010101010101
+Endpoint seed (32 bytes hex): 0202020202020202020202020202020202020202020202020202020202020202
+Signing input: ASCII pg-iroh-service-manifest-v1, one NUL byte, then the following exact LF-terminated payload:
+---
+pg-iroh-service-v1
+db.example
+8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c
+1
+1000
+1000
+1300
+1
+8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394
+1000
+1300
+127.0.0.1:9000
+---
+Signature hex:
+d2b9bf4db76e707addc029eebe095e3febf6aa1c6a62d3ceb88df4abff59013d447cecbae299fe8ae4c58abc18814e13c90c1bea0d84898c5da113514725fa0e
+This vector is expired and contains public test seeds; never provision these keys.

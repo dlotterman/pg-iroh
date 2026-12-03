@@ -1,0 +1,7 @@
+# Build the existing PG18 test environment first as localhost/pg-iroh-ci-base.
+ARG CI_BASE=localhost/pg-iroh-ci-base
+FROM ${CI_BASE}
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+RUN rustup component add rustfmt clippy \
+    && cargo install --jobs 1 cargo-audit --version 0.23.0 --locked

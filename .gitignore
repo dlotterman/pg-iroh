@@ -1,0 +1,18 @@
+*.o
+*.so
+*.bc
+__pycache__/
+/target/
+/results/
+/regression.diffs
+/regression.out
+/transport/target/
+/docs/examples/rust/target/
+/ci-artifacts/
+
+/release-output/
+/test-results/
+# Local outputs from pre-consolidation test runs.
+/lab/results/
+/demo/.state.json
+/demo/results.json

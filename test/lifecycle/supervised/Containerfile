@@ -1,0 +1,7 @@
+ARG TRANSPORT_IMAGE=localhost/pg-iroh-transport:pg18
+FROM ${TRANSPORT_IMAGE}
+COPY pg_iroh_probe.so /usr/lib/postgresql/18/lib/
+COPY pg-iroh /usr/local/bin/pg-iroh
+
+# Fault injection fixture is loaded only by the explicit negative test.
+COPY bind-fault.so /opt/pg-iroh-tests/bind-fault.so

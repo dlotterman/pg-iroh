@@ -1,0 +1,5 @@
+ARG POSTGRES_IMAGE=docker.io/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+FROM ${POSTGRES_IMAGE}
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl pgbouncer \
+    && rm -rf /var/lib/apt/lists/*

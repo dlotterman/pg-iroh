@@ -1,0 +1,3 @@
+# Test tools only; no change to the runtime image.
+FROM localhost/pg-iroh-transport:pg18
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*

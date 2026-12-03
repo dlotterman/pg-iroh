@@ -1,0 +1,24 @@
+[package]
+name = "pg-iroh"
+version = "0.1.0"
+edition = "2024"
+license = "Unlicense"
+publish = false
+
+[features]
+default = []
+relay-diagnostics = ["dep:tracing", "dep:tracing-subscriber"]
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+ed25519-dalek = "=3.0.0"
+iroh = { version = "=1.4.2", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time", "sync", "signal"] }
+tracing = { version = "=0.1.44", default-features = false, features = ["std"], optional = true }
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std"], optional = true }
+
+[patch.crates-io]
+netwatch = { path = "vendor/netwatch-0.20.2" }

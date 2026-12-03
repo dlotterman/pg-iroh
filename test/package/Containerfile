@@ -1,0 +1,9 @@
+FROM docker.io/library/rust:1.91.1-slim-bookworm@sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65 AS rust
+FROM docker.io/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+ENV PATH=/usr/local/cargo/bin:/usr/lib/postgresql/18/bin:$PATH RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+RUN apt-get update && apt-get install -y --no-install-recommends gcc make libc6-dev ca-certificates python3 \
+    && cd /tmp && apt-get download "postgresql-server-dev-18=$PG_VERSION" \
+    && dpkg-deb --extract postgresql-server-dev-18_*.deb / \
+    && rm -f postgresql-server-dev-18_*.deb && rm -rf /var/lib/apt/lists/*

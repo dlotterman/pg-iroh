@@ -1,0 +1,22 @@
+ARG POSTGRES_IMAGE=docker.io/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+
+FROM ${POSTGRES_IMAGE} AS build
+# Extract matching PG headers/PGXS without installing the large LLVM dependency
+# tree. This probe builds a native shared library only (with_llvm=no).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        gcc make libc6-dev \
+    && cd /tmp \
+    && apt-get download "postgresql-server-dev-18=$PG_VERSION" \
+    && dpkg-deb --extract postgresql-server-dev-18_*.deb / \
+    && rm -f postgresql-server-dev-18_*.deb \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build/test/lifecycle/worker
+COPY test/lifecycle/worker/ ./
+COPY src/ /build/src/
+RUN make with_llvm=no PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config \
+    && make with_llvm=no PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config DESTDIR=/install install
+
+FROM ${POSTGRES_IMAGE}
+COPY --from=build /install/usr/lib/postgresql/18/lib/*.so /usr/lib/postgresql/18/lib/

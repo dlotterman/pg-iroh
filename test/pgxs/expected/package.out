@@ -1,0 +1,26 @@
+CREATE EXTENSION pg_iroh;
+SELECT pg_iroh_version();
+ pg_iroh_version 
+-----------------
+ 0.1.0
+(1 row)
+
+SELECT pg_iroh_ready();
+ pg_iroh_ready 
+---------------
+ f
+(1 row)
+
+SELECT extversion FROM pg_extension WHERE extname = 'pg_iroh';
+ extversion 
+------------
+ 0.1.2
+(1 row)
+
+DROP EXTENSION pg_iroh;
+SELECT count(*) FROM pg_proc WHERE proname IN ('pg_iroh_version', 'pg_iroh_ready', 'pg_iroh_stats');
+ count 
+-------
+     0
+(1 row)
+

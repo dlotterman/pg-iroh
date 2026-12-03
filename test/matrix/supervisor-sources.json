@@ -1,0 +1,27 @@
+[
+  {
+    "version": "19.0",
+    "url": "https://ftp.postgresql.org/pub/source/v19.0/postgresql-19.0.tar.bz2",
+    "sha256": "a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d"
+  },
+  {
+    "version": "15.20",
+    "url": "https://ftp.postgresql.org/pub/source/v15.20/postgresql-15.20.tar.bz2",
+    "sha256": "30e65cbbb771a39b553ed2df7e65622e65647aed55dbc19bd0fe853ff0a08442"
+  },
+  {
+    "version": "16.16",
+    "url": "https://ftp.postgresql.org/pub/source/v16.16/postgresql-16.16.tar.bz2",
+    "sha256": "9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a"
+  },
+  {
+    "version": "17.12",
+    "url": "https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2",
+    "sha256": "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55"
+  },
+  {
+    "version": "18.7",
+    "url": "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2",
+    "sha256": "441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd"
+  }
+]

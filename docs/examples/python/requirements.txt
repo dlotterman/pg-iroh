@@ -1,0 +1,2 @@
+iroh==1.2.0
+psycopg[binary]==3.3.9

@@ -1,0 +1,6 @@
+comment = 'Experimental Iroh transport supervisor metadata'
+default_version = '0.1.2'
+module_pathname = '$libdir/pg_iroh'
+relocatable = true
+superuser = true
+trusted = false

@@ -1,0 +1,16 @@
+[package]
+name = "pg-iroh-rust-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+license = "Unlicense"
+description = "Run SQL on PostgreSQL over Iroh with tokio-postgres"
+
+[dependencies]
+anyhow = "1"
+iroh = { version = "=1.4.2", default-features = false, features = ["tls-ring"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
