@@ -106,14 +106,14 @@ try:
         result.setdefault('postmaster_identities',[]).append({'pid':postmaster_pid,'start_ticks':ticks})
     def pgstop(): run([BIN/'pg_ctl','-D',DATA,'-m','fast','-w','-t','15','stop'],user=True)
     pgstart()
-    sql('CREATE EXTENSION pg_iroh'); assert sql('SELECT pg_iroh_version()').stdout.strip()=='0.1.0'
+    sql('CREATE EXTENSION pg_iroh'); assert sql('SELECT pg_iroh_version()').stdout.strip()=='0.1.3'
     result['checks']['fresh_no_preload']=True
     pgstop()
     with (DATA/'postgresql.conf').open('a') as f:f.write("shared_preload_libraries='pg_iroh'\n")
     pgstart(); assert sql('SHOW pg_iroh.enabled').stdout.strip()=='off';assert helper() is None
     result['checks']['preload_default_off']=True
-    sql("DROP EXTENSION pg_iroh; CREATE EXTENSION pg_iroh VERSION '0.1.1'; ALTER EXTENSION pg_iroh UPDATE TO '0.1.2'; CREATE ROLE reader")
-    assert sql("SELECT extversion FROM pg_extension WHERE extname='pg_iroh'").stdout.strip()=='0.1.2'
+    sql("DROP EXTENSION pg_iroh; CREATE EXTENSION pg_iroh VERSION '0.1.1'; ALTER EXTENSION pg_iroh UPDATE TO '0.1.3'; CREATE ROLE reader")
+    assert sql("SELECT extversion FROM pg_extension WHERE extname='pg_iroh'").stdout.strip()=='0.1.3'
     # SQL owns the statistics/grant oracle, distinct from helper readiness.
     denied=sql('SET ROLE reader; SELECT * FROM pg_iroh_stats()',check=False)
     assert denied.returncode and 'permission denied' in denied.stderr

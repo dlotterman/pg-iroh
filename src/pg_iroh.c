@@ -44,7 +44,7 @@
 PG_FUNCTION_INFO_V1(pg_iroh_version);
 Datum pg_iroh_version(PG_FUNCTION_ARGS)
 {
-    PG_RETURN_TEXT_P(cstring_to_text("0.1.0"));
+    PG_RETURN_TEXT_P(cstring_to_text("0.1.3"));
 }
 #endif
 PG_MODULE_MAGIC;

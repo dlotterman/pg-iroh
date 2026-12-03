@@ -27,9 +27,10 @@ available. Cargo runs once with `--offline --locked --release --jobs 1` before a
 major-specific C builds. Run sequentially in a dedicated source checkout; PGXS
 overwrites its major-specific object files.
 
-The SQL version is read from pg_iroh.control; PGXS DATA determines included upgrade
-scripts, including 0.1.2 when integrated. SQL, Rust package, launch protocol and
-ALPN versions are separate concepts. Existing supervised-v3 handshake/status and
+The version is read from pg_iroh.control; PGXS DATA determines included upgrade
+scripts. The SQL package, compiled module and helper share one version, and
+`test/ci/test_versions.py` checks that they agree. The launch protocol and ALPN
+versions are separate concepts. Existing supervised-v3 handshake/status and
 unsupported launch diagnostics remain authoritative; matching version strings alone
 do not prove arbitrary cross-release helper replacements safe.
 

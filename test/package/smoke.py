@@ -192,7 +192,7 @@ def run_case(mode, measurement=None):
         assert sql("SELECT to_regprocedure('pg_iroh_version()') IS NULL").stdout.strip() == b't'
         sql('CREATE EXTENSION pg_iroh', tunnel=True)
         version = sql('SELECT pg_iroh_version()', tunnel=True).stdout.decode().strip()
-        assert version == '0.1.0', version  # compiled module/helper API stays stable
+        assert version == expected_sql_version, version  # module reports the package version
         installed_version = sql("SELECT extversion FROM pg_extension WHERE extname='pg_iroh'").stdout.decode().strip()
         accepted_versions = {'0.1.0', '0.1.1', expected_sql_version} if measurement is not None else {expected_sql_version}
         assert installed_version in accepted_versions, (installed_version, expected_sql_version)

@@ -90,7 +90,7 @@ rejected(['serve-file', '/missing', '127.0.0.1:0', '/missing', '127.0.0.1:5432',
           '--status-fd', '3'], 'unknown option --status-fd')
 rejected(['supervised-v3', '--status-fd', '4'], '--status-fd must be 3')
 rejected(['supervised-v3', '--status-fd', '3'], 'status fd must be a datagram socket')
-assert run(['--version'], environment).stdout == b'pg-iroh 0.1.0 launch=supervised-v3 alpn=pg-iroh/1\n'
+assert run(['--version'], environment).stdout == b'pg-iroh 0.1.3 launch=supervised-v3 alpn=pg-iroh/1\n'
 with tempfile.TemporaryDirectory() as directory:
     key = str(Path(directory) / 'endpoint.key')
     provisioned = run(['keygen', key], environment)
