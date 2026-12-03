@@ -2,7 +2,7 @@ CREATE EXTENSION pg_iroh;
 SELECT pg_iroh_version();
  pg_iroh_version 
 -----------------
- 0.1.0
+ 0.1.3
 (1 row)
 
 SELECT pg_iroh_ready();
@@ -14,7 +14,7 @@ SELECT pg_iroh_ready();
 SELECT extversion FROM pg_extension WHERE extname = 'pg_iroh';
  extversion 
 ------------
- 0.1.2
+ 0.1.3
 (1 row)
 
 DROP EXTENSION pg_iroh;

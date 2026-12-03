@@ -1,4 +1,4 @@
-# Source installation (SQL package 0.1.2)
+# Source installation (version 0.1.3)
 
 This experimental package targets PostgreSQL 18 on Linux/glibc. PG16/17 artifact
 results are in the [research archive](research/releases.md).
@@ -47,8 +47,8 @@ The installation contains exactly these runtime package files, under the selecte
 - `--pkglibdir`: `pg_iroh.so`
 - `--bindir`: `pg-iroh`
 - `--sharedir` `/extension`: `pg_iroh.control`, `pg_iroh--0.1.0.sql`, `pg_iroh--0.1.1.sql`,
-  `pg_iroh--0.1.0--0.1.1.sql`, `pg_iroh--0.1.2.sql`, and
-  `pg_iroh--0.1.1--0.1.2.sql`
+  `pg_iroh--0.1.0--0.1.1.sql`, `pg_iroh--0.1.2.sql`, `pg_iroh--0.1.1--0.1.2.sql`,
+  `pg_iroh--0.1.3.sql`, and `pg_iroh--0.1.2--0.1.3.sql`
 
 `make uninstall` removes installed files. `make clean` removes C and pg-iroh release
 artifacts under the configured target directory; shared caches and runtime
@@ -68,7 +68,7 @@ for privileges, schema rules, and available-extension views.
 
 ```sql
 CREATE EXTENSION pg_iroh;
-SELECT pg_iroh_version(); -- compiled module version: 0.1.0
+SELECT pg_iroh_version(); -- compiled module version: 0.1.3
 ```
 
 This creates database-local metadata and SQL functions. The available versions
@@ -153,12 +153,13 @@ follow the [third-party distribution guidance](releases.md#third-party-notices).
 After installing the new package files, upgrade each existing database:
 
 ```sql
-ALTER EXTENSION pg_iroh UPDATE TO '0.1.2';
+ALTER EXTENSION pg_iroh UPDATE TO '0.1.3';
 ```
 
-The extension remains relocatable. SQL package version 0.1.1 adds `pg_iroh_ready()`;
-the existing compiled-module `pg_iroh_version()` and helper version remain 0.1.0,
-and launch `supervised-v3` / ALPN `pg-iroh/1` are unchanged. Restart PostgreSQL
+The extension remains relocatable. SQL package version 0.1.1 adds `pg_iroh_ready()`.
+Since 0.1.3 the SQL package, the compiled module (`pg_iroh_version()`) and the
+helper (`pg-iroh --version`) report the same version. Launch `supervised-v3` and
+ALPN `pg-iroh/1` are separate and unchanged. Restart PostgreSQL
 after replacing the shared library so all processes use the same code.
 
 The function returns false without preload or with transport disabled. The snapshot

@@ -148,11 +148,12 @@ about obsolete settings, so remove them explicitly. There is no replacement port
 Deploy matched module/helper binaries, restart PostgreSQL, then run:
 
 ```sql
-ALTER EXTENSION pg_iroh UPDATE TO '0.1.2';
+ALTER EXTENSION pg_iroh UPDATE TO '0.1.3';
 ```
 
-The 0.1.0 -> 0.1.1 -> 0.1.2 upgrade chain and schema relocation are supported.
-Compiled module/helper version and ALPN remain 0.1.0 / pg-iroh/1. Configure your
+The 0.1.0 -> 0.1.1 -> 0.1.2 -> 0.1.3 upgrade chain and schema relocation are
+supported. The compiled module and helper report the package version (0.1.3
+and later); ALPN remains `pg-iroh/1`. Configure your
 PostgreSQL exporter with SQL above and explicit grants; remove HTTP scrape jobs.
 
 Standalone helpers retain transport behavior but do not export SQL statistics

@@ -114,9 +114,9 @@ pg_iroh.relay_urls = 'direct'
         pg(f'{BIN}/pg_ctl -D {tmp}/data -l {tmp}/log start')
         run(f'{BIN}/psql', '-h', tmp, '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c',
             "CREATE SCHEMA monitor; CREATE EXTENSION pg_iroh WITH SCHEMA monitor VERSION '0.1.0'; ALTER EXTENSION pg_iroh UPDATE; CREATE ROLE readiness_monitor LOGIN; GRANT USAGE ON SCHEMA monitor TO readiness_monitor; GRANT EXECUTE ON FUNCTION monitor.pg_iroh_ready() TO readiness_monitor;")
-        assert run(f'{BIN}/psql', '-h', tmp, '-U', 'postgres', '-Atc', 'SELECT monitor.pg_iroh_version()').strip() == '0.1.0'
+        assert run(f'{BIN}/psql', '-h', tmp, '-U', 'postgres', '-Atc', 'SELECT monitor.pg_iroh_version()').strip() == '0.1.3'
         assert run(f'{BIN}/psql', '-h', tmp, '-U', 'postgres', '-Atc',
-                   "SELECT extversion FROM pg_extension WHERE extname='pg_iroh'").strip() == '0.1.2'
+                   "SELECT extversion FROM pg_extension WHERE extname='pg_iroh'").strip() == '0.1.3'
         assert run(f'{BIN}/psql', '-h', tmp, '-U', 'postgres', '-Atc',
                    "SELECT EXISTS (SELECT 1 FROM pg_proc p, LATERAL aclexplode(p.proacl) a WHERE p.oid='monitor.pg_iroh_ready()'::regprocedure AND a.grantee=0 AND a.privilege_type='EXECUTE')").strip() == 'f'
         run(f'{BIN}/psql', '-h', tmp, '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c',

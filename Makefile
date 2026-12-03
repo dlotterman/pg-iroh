@@ -2,7 +2,7 @@
 EXTENSION = pg_iroh
 MODULE_big = pg_iroh
 OBJS = src/pg_iroh.o
-DATA = sql/pg_iroh--0.1.2.sql sql/pg_iroh--0.1.1--0.1.2.sql sql/pg_iroh--0.1.0.sql sql/pg_iroh--0.1.1.sql sql/pg_iroh--0.1.0--0.1.1.sql
+DATA = sql/pg_iroh--0.1.3.sql sql/pg_iroh--0.1.2--0.1.3.sql sql/pg_iroh--0.1.2.sql sql/pg_iroh--0.1.1--0.1.2.sql sql/pg_iroh--0.1.0.sql sql/pg_iroh--0.1.1.sql sql/pg_iroh--0.1.0--0.1.1.sql
 REGRESS = package
 REGRESS_OPTS += --inputdir=$(srcdir)/test/pgxs
 PG_CONFIG ?= pg_config

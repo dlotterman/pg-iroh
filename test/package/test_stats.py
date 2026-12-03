@@ -119,8 +119,8 @@ pg_iroh.relay_urls = 'direct'
 
     try:
         pg(f'{BIN}/pg_ctl -D {tmp}/data -l {tmp}/log start')
-        sql("CREATE SCHEMA monitor; CREATE EXTENSION pg_iroh SCHEMA monitor VERSION '0.1.1'; ALTER EXTENSION pg_iroh UPDATE TO '0.1.2'; CREATE ROLE stats_reader LOGIN; GRANT USAGE ON SCHEMA monitor TO stats_reader")
-        assert sql("SELECT extversion FROM pg_extension WHERE extname='pg_iroh'") == '0.1.2'
+        sql("CREATE SCHEMA monitor; CREATE EXTENSION pg_iroh SCHEMA monitor VERSION '0.1.1'; ALTER EXTENSION pg_iroh UPDATE TO '0.1.3'; CREATE ROLE stats_reader LOGIN; GRANT USAGE ON SCHEMA monitor TO stats_reader")
+        assert sql("SELECT extversion FROM pg_extension WHERE extname='pg_iroh'") == '0.1.3'
         denied = subprocess.run([f'{BIN}/psql', '-XAtw', '-h', tmp, '-U', 'stats_reader', '-d', 'postgres', '-c', 'SELECT * FROM monitor.pg_iroh_stats()'], capture_output=True)
         assert denied.returncode != 0 and b'permission denied for function' in denied.stderr
         sql('GRANT EXECUTE ON FUNCTION monitor.pg_iroh_stats() TO stats_reader')
