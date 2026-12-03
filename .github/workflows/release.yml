@@ -64,10 +64,9 @@ jobs:
             cargo fetch --locked --manifest-path transport/Cargo.toml
             python3 scripts/release/artifact.py build --target-dir /work/target \
               --output /work/release-output --build-image "$1" --pg-config "$2"
+            (cd release-output && sha256sum -- *.tar.gz *.manifest.json > SHA256SUMS)
           ' sh "$image" "$PG_CONFIG"
-          cd release-output
-          sha256sum -- *.tar.gz *.manifest.json > SHA256SUMS
-          ls -l
+          ls -l release-output
 
       - name: Smoke-test the artifact
         # Disposable container with no network, as scripts/release/check.sh requires.
