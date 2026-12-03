@@ -87,6 +87,22 @@ must be assessed separately: there is no generic downgrade SQL.
 Installation does not enable the cluster: follow [installation](install.md) for
 keys, preload and restart.
 
+## GitHub releases
+
+Each `vX.Y.Z` tag publishes the Linux/glibc amd64 PostgreSQL 18 artifact, its
+manifest and a `SHA256SUMS` file as a GitHub Release. A GitHub artifact
+attestation records that the repository's release workflow built them from the
+tagged commit. Check a download before using it:
+
+```sh
+gh attestation verify pg-iroh-0.1.3-pg18-linux-glibc-amd64.tar.gz --repo dlotterman/pg-iroh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The attestation shows where the bytes came from. It is not an Ed25519 signature,
+so `artifact.py verify --install` needs a signature you make yourself: after
+checking the attestation, sign the manifest with your own key as shown above.
+
 # Shared runner boundary
 
 The core runner validates artifacts inside its prebuilt PostgreSQL toolchain
