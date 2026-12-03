@@ -101,15 +101,15 @@ binding, notifications, cancellation, and stream teardown.
 
 Those results are historical observations, not a supported version range.
 
-Run the offline audit of the retained cancellation record with:
+In the example's configured Python environment, inspect the pinned upstream API
+with:
 
 ```sh
-python3 test/python/check_compatibility.py
+python3 test/python/check_compatibility.py --installed-api
 ```
 
-Add `--installed-api` in the example's configured Python environment to inspect
-the pinned upstream API. These checks inspect recorded results and API shape;
-they do not start a server or establish current runtime compatibility.
+This checks API shape and pinned versions. It does not start a server or
+establish current runtime compatibility.
 
 For a runnable application example, see the
 [Python client example](examples/python/README.md).

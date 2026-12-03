@@ -67,7 +67,7 @@ python3 test/python/test_stream_reset_checks.py
 python3 test/python/test_deadline.py
 ```
 
-The compatibility audit checks retained evidence and the pinned API surface;
+The compatibility check inspects the pinned API surface;
 it does not prove current server behavior. `python/test_cancel.py` and
 `python/test_secure_cancel.py` are isolated integration fixtures requiring a
 helper binary, installed dependencies, and container images. Their module
@@ -91,7 +91,7 @@ before running it; do not run every Python file through test discovery, since
 some are standalone container drivers. Earlier experimental limitations remain
 in the research archive.
 
-- `major-upgrade/`: bounded offline PG18→19 `pg_upgrade` acceptance; prerequisites, exact results and scope in [research notes](../docs/research/releases.md).
+- `major-upgrade/`: bounded offline PG18→19 `pg_upgrade` acceptance. It needs a prepared version-matrix workspace and that matrix's summary JSON (`--inputs`, `--matrix-summary`); results and scope in [research notes](../docs/research/releases.md).
 
 ### Installed direct smoke in CI
 

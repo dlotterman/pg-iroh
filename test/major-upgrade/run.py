@@ -22,11 +22,12 @@ def manifest(root):return {str(p.relative_to(root)):sha(p) for p in sorted(root.
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--inputs',type=Path,default=Path('/tmp/pg-iroh-matrix-124'))
+    parser.add_argument('--inputs',type=Path,required=True,help='prepared version-matrix workspace')
+    parser.add_argument('--matrix-summary',type=Path,required=True,help='summary JSON recorded for that matrix: rows with platform, postgresql, source_sha256, helper_sha256, shim_sha256')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();old=args.inputs.resolve();out=args.output.resolve()
     repo=Path(__file__).resolve().parents[2];fixtures=Path(__file__).resolve().parent
-    name=f'pg-iroh-upgrade124-{os.getpid()}';compiler=name+'-compiler'
+    name=f'pg-iroh-upgrade-{os.getpid()}';compiler=name+'-compiler'
     report={'status':'running','runtime_image':UBUNTU,'compiler_image':COMPILER,'commands':[]}
     def run(cmd,bound,log,check=True):
         t=time.monotonic()
@@ -50,7 +51,7 @@ def main():
                 else:source.update({part+'/'+k:v for k,v in manifest(p).items()})
             report['source_files']=source
             report['fixture_files']=manifest(fixtures)
-            summary=json.loads((repo/'docs/research/version-matrix/evidence/summary.json').read_text())
+            summary=json.loads(args.matrix_summary.read_text())
             report['retained_provenance_sha256']=sha(old/'provenance.json')
             report['verified_inputs']={}
             for version in ('18.7','19.0'):

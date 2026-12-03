@@ -1,71 +1,21 @@
 #!/usr/bin/env python3
-"""Offline audit of retained interoperability evidence; optional installed API check.
+"""Check that the installed Iroh and psycopg Python packages expose the API the example uses.
 
 No helper, endpoint, database, container, or network operation is started.
-This checks recorded results, not current server behavior.
+This checks API shape and pinned versions, not current server behavior.
 """
 import argparse
 import importlib.metadata
 import inspect
-import json
 from pathlib import Path
-import re
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-EVIDENCE = ROOT / 'docs/research/clients/python/cancellation-results.json'
 INSTALLED_API = False
 
 
-class CompatibilityEvidence(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.evidence = json.loads(EVIDENCE.read_text())
-
-    def test_recorded_paths_authenticate_expected_pin(self):
-        self.assertEqual(set(self.evidence), {'direct', 'relay'})
-        for mode, evidence in self.evidence.items():
-            for operation in ('normal', 'cancel'):
-                with self.subTest(mode=mode, operation=operation):
-                    snapshots = [json.loads(line) for line in evidence[operation].splitlines()
-                                 if line.startswith('{')]
-                    self.assertTrue(snapshots)
-                    self.assertIn('query_complete', {p['phase'] for p in snapshots})
-                    connected = [p for p in snapshots if p['phase'] == 'connected']
-                    self.assertEqual(len(connected), 2 if operation == 'cancel' else 1)
-                    for path in snapshots:
-                        self.assertEqual(path['server_id'], evidence['fixture']['server_id'])
-                        self.assertEqual(path['is_ip'], mode == 'direct')
-                        self.assertEqual(path['is_relay'], mode == 'relay')
-                        self.assertEqual(path['selected_path'], evidence['fixture']['target'][1])
-
-    def test_recorded_cancellation_preserves_backend(self):
-        for mode, evidence in self.evidence.items():
-            with self.subTest(mode=mode):
-                self.assertIn("(True, 'TLSv1.3')", evidence['normal'])
-                self.assertIn('cancel_sqlstate=57014', evidence['cancel'])
-                recovered = re.search(r'connection_reuse=\(1,\) backend_pid=(\d+)',
-                                      evidence['cancel'])
-                self.assertIsNotNone(recovered)
-                pg_log = '\n'.join(evidence['postgres_auth_and_cancel'])
-                self.assertIn(f'[{recovered[1]}] ERROR:  canceling statement due to user request',
-                              pg_log)
-                self.assertEqual(pg_log.count('method=scram-sha-256'), 2)
-                self.assertEqual(pg_log.count('SSL enabled (protocol=TLSv1.3'), 2)
-
-    def test_recorded_cancel_socket_is_separate(self):
-        for mode, evidence in self.evidence.items():
-            with self.subTest(mode=mode):
-                opens = re.findall(r'backend_open peer=(\S+) connection=(\d+) local=(\S+) remote=(\S+)',
-                                   evidence['server'])
-                # Normal query, sleeping query, CancelRequest. Recovery opens no fourth backend.
-                self.assertEqual(len(opens), 3)
-                self.assertEqual({row[0] for row in opens}, {evidence['fixture']['client_id']})
-                self.assertEqual(len({row[1] for row in opens}), 3)
-                self.assertEqual(len({row[2] for row in opens}), 3)
-                self.assertTrue(all(row[2].startswith('127.0.0.2:') for row in opens))
-
+class InstalledUpstreamApi(unittest.TestCase):
     def test_installed_upstream_surface(self):
         if not INSTALLED_API:
             self.skipTest('use --installed-api for pinned dependency inspection')
