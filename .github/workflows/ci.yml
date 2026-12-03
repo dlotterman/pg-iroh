@@ -1,0 +1,75 @@
+name: CI core
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CI_BASE_IMAGE: localhost/pg-iroh-ci-base
+  CI_IMAGE: localhost/pg-iroh-ci
+
+jobs:
+  core:
+    name: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build the CI image
+        # Both Containerfiles are built from stdin, so the build context is empty
+        # and nothing from the checkout enters the image.
+        run: |
+          docker build --tag "$CI_BASE_IMAGE" - < test/package/Containerfile
+          docker build --build-arg "CI_BASE=$CI_BASE_IMAGE" --tag "$CI_IMAGE" - < scripts/ci/Containerfile
+
+      - name: CI script tests
+        run: python3 -m unittest discover -s test/ci -v
+
+      # Each check runs in the disposable image with this checkout at /work, as
+      # test/package/check.sh expects. A failed check does not skip the others.
+      - name: Format
+        run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py fmt
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py clippy
+
+      - name: Rust tests
+        if: ${{ !cancelled() }}
+        run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py test
+
+      - name: Dependency audit
+        if: ${{ !cancelled() }}
+        run: docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" python3 scripts/ci/check.py audit
+
+      # installed-smoke tests the helper, module and SQL files that package installs
+      # into the image, so both run in one container.
+      - name: PGXS package and installed direct smoke
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm --volume "$PWD:/work" --workdir /work "$CI_IMAGE" sh -c '
+            status=0
+            python3 scripts/ci/check.py package || status=1
+            python3 scripts/ci/check.py installed-smoke || status=1
+            exit "$status"
+          '
+
+      - name: Upload check output and regression artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ci-results
+          path: ci-artifacts/
+          if-no-files-found: error
