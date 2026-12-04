@@ -584,15 +584,154 @@ stop_helper(int code, Datum arg)
     }
 }
 
+static bool
+helper_config_valid(void)
+{
+    struct stat st;
+
+    if (stream_receive_window > receive_window)
+    {
+        elog(LOG, MODULE_NAME " stream_receive_window must not exceed receive_window");
+        return false;
+    }
+    if (keepalive_interval_ms >= idle_timeout_ms)
+    {
+        elog(LOG, MODULE_NAME " keepalive_interval_ms must be less than idle_timeout_ms");
+        return false;
+    }
+#ifndef PG_IROH_LAB
+    if (helper_path[0] == '\0')
+    {
+        elog(LOG, "pg_iroh helper_path must be configured before enabling transport");
+        return false;
+    }
+#endif
+    if (helper_path[0] != '\0')
+    {
+        if (helper_path[0] != '/' || stat(helper_path, &st) != 0 ||
+            !S_ISREG(st.st_mode) || (st.st_mode & 0022) != 0 ||
+            (st.st_uid != 0 && st.st_uid != geteuid()) || access(helper_path, X_OK) != 0)
+        {
+            elog(LOG, MODULE_NAME " helper must be an absolute, administrator-owned executable without group/world write permission");
+            return false;
+        }
+        /* Credential-changing execs can clear the death signal on both OSes. */
+        if ((st.st_mode & (S_ISUID | S_ISGID)) != 0)
+        {
+            elog(LOG, MODULE_NAME " helper must not have set-ID bits");
+            return false;
+        }
+        /* Linux executable capabilities can also change credentials at exec. */
+#if defined(__linux__)
+        errno = 0;
+        if (getxattr(helper_path, "security.capability", NULL, 0) >= 0 ||
+            (errno != ENODATA && errno != ENOTSUP))
+        {
+            elog(LOG, MODULE_NAME " helper must have no file capabilities and readable capability metadata");
+            return false;
+        }
+#endif
+        if (key_file[0] != '/' || lstat(key_file, &st) != 0 ||
+            !S_ISREG(st.st_mode) || (st.st_mode & 0077) != 0 || st.st_uid != geteuid())
+        {
+            elog(LOG, MODULE_NAME " key must be an absolute private regular file owned by the postgres OS user");
+            return false;
+        }
+    }
+    return true;
+}
+
+static _Noreturn void
+exec_helper_child(pid_t parent, int status_fd, long max_fd, char *const helper_args[])
+{
+    sigset_t mask;
+    int fd;
+    int signo;
+
+    /* No PostgreSQL APIs in the child; exec replaces inherited mappings. */
+    if (pg_iroh_arm_parent_death(parent) != 0)
+        _exit(125);
+    /* Only fd 3 survives exec; all PostgreSQL descriptors still close.
+     * dup2 clears CLOEXEC unless already at 3, so handle that case too. */
+    if (status_fd != 3 && dup2(status_fd, 3) != 3)
+        _exit(126);
+    if (fcntl(3, F_SETFD, 0) < 0)
+        _exit(126);
+    for (fd = 4; fd < max_fd; fd++)
+        close(fd);
+    /* Reset all inherited handlers before unblocking signals. */
+    for (signo = 1; signo < NSIG; signo++)
+        if (signo != SIGKILL && signo != SIGSTOP)
+            signal(signo, SIG_DFL);
+    close(STDIN_FILENO);
+    if (open("/dev/null", O_RDONLY) != STDIN_FILENO)
+        _exit(126);
+    sigemptyset(&mask);
+    /* Keep reload pending across exec until the helper subscribes. */
+    sigaddset(&mask, SIGHUP);
+    sigprocmask(SIG_SETMASK, &mask, NULL);
+    if (helper_path[0] != '\0')
+        execv(helper_path, helper_args);
+#ifdef PG_IROH_LAB
+    else
+    {
+        close(3);
+        execl("/bin/sleep", "pg-iroh-dummy", "infinity", (char *) NULL);
+    }
+#endif
+    _exit(127);
+}
+
 static void
-start_helper(void)
+launch_helper(char *const helper_args[])
 {
     pid_t parent = getpid();
     long max_fd = sysconf(_SC_OPEN_MAX);
     pid_t child;
     int channel[2];
-    struct stat st;
     sigset_t blocked, oldmask;
+    int fork_errno;
+
+    if (max_fd < 0)
+        ereport(FATAL, (errmsg(MODULE_NAME " cannot determine descriptor limit")));
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, channel) != 0)
+    {
+        elog(LOG, MODULE_NAME " could not create helper status channel: %m");
+        return;
+    }
+    /* Do not let an inherited PG signal handler run in the pre-exec child. */
+    sigfillset(&blocked);
+    if (sigprocmask(SIG_SETMASK, &blocked, &oldmask) != 0)
+    {
+        close(channel[0]);
+        close(channel[1]);
+        elog(LOG, MODULE_NAME " could not block signals before fork: %m");
+        return;
+    }
+    child = fork();
+    if (child == 0)
+        exec_helper_child(parent, channel[1], max_fd, helper_args);
+
+    fork_errno = errno;
+    sigprocmask(SIG_SETMASK, &oldmask, NULL);
+    errno = fork_errno;
+    if (child < 0)
+    {
+        close(channel[0]);
+        close(channel[1]);
+        elog(LOG, MODULE_NAME " fork failed: %m");
+        return;
+    }
+    close(channel[1]);
+    helper_status = channel[0];
+    helper = child;
+    generation++;
+    elog(LOG, MODULE_NAME " lifecycle event=child_forked generation=%lu pid=%d", generation, (int) helper);
+}
+
+static void
+start_helper(void)
+{
     char connections[16], setup[16], idle[16], drain[16], relay[16], keepalive[16];
     char pending[16], peer_connections[16], streams[16], peer_streams[16];
     char stream_receive[16], receive[16], send[16];
@@ -627,127 +766,8 @@ start_helper(void)
     snprintf(stream_receive, sizeof(stream_receive), "%d", stream_receive_window);
     snprintf(receive, sizeof(receive), "%d", receive_window);
     snprintf(send, sizeof(send), "%d", send_window);
-    if (stream_receive_window > receive_window)
-    {
-        elog(LOG, MODULE_NAME " stream_receive_window must not exceed receive_window");
-        return;
-    }
-    if (keepalive_interval_ms >= idle_timeout_ms)
-    {
-        elog(LOG, MODULE_NAME " keepalive_interval_ms must be less than idle_timeout_ms");
-        return;
-    }
-#ifndef PG_IROH_LAB
-    if (helper_path[0] == '\0')
-    {
-        elog(LOG, "pg_iroh helper_path must be configured before enabling transport");
-        return;
-    }
-#endif
-    if (helper_path[0] != '\0')
-    {
-        if (helper_path[0] != '/' || stat(helper_path, &st) != 0 ||
-            !S_ISREG(st.st_mode) || (st.st_mode & 0022) != 0 ||
-            (st.st_uid != 0 && st.st_uid != geteuid()) || access(helper_path, X_OK) != 0)
-        {
-            elog(LOG, MODULE_NAME " helper must be an absolute, administrator-owned executable without group/world write permission");
-            return;
-        }
-        /* Credential-changing execs can clear the death signal on both OSes. */
-        if ((st.st_mode & (S_ISUID | S_ISGID)) != 0)
-        {
-            elog(LOG, MODULE_NAME " helper must not have set-ID bits");
-            return;
-        }
-        /* Linux executable capabilities can also change credentials at exec. */
-#if defined(__linux__)
-        errno = 0;
-        if (getxattr(helper_path, "security.capability", NULL, 0) >= 0 ||
-            (errno != ENODATA && errno != ENOTSUP))
-        {
-            elog(LOG, MODULE_NAME " helper must have no file capabilities and readable capability metadata");
-            return;
-        }
-#endif
-        if (key_file[0] != '/' || lstat(key_file, &st) != 0 ||
-            !S_ISREG(st.st_mode) || (st.st_mode & 0077) != 0 || st.st_uid != geteuid())
-        {
-            elog(LOG, MODULE_NAME " key must be an absolute private regular file owned by the postgres OS user");
-            return;
-        }
-    }
-    if (max_fd < 0)
-        ereport(FATAL, (errmsg(MODULE_NAME " cannot determine descriptor limit")));
-    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, channel) != 0)
-    {
-        elog(LOG, MODULE_NAME " could not create helper status channel: %m");
-        return;
-    }
-    /* Do not let an inherited PG signal handler run in the pre-exec child. */
-    sigfillset(&blocked);
-    if (sigprocmask(SIG_SETMASK, &blocked, &oldmask) != 0)
-    {
-        close(channel[0]);
-        close(channel[1]);
-        elog(LOG, MODULE_NAME " could not block signals before fork: %m");
-        return;
-    }
-    child = fork();
-    if (child != 0)
-    {
-        int fork_errno = errno;
-        sigprocmask(SIG_SETMASK, &oldmask, NULL);
-        errno = fork_errno;
-    }
-    if (child < 0)
-    {
-        close(channel[0]);
-        close(channel[1]);
-        elog(LOG, MODULE_NAME " fork failed: %m");
-        return;
-    }
-    if (child == 0)
-    {
-        sigset_t empty;
-        int fd;
-        /* No PostgreSQL APIs in the child; exec replaces inherited mappings. */
-        if (pg_iroh_arm_parent_death(parent) != 0)
-            _exit(125);
-        /* Only fd 3 survives exec; all PostgreSQL descriptors still close.
-         * dup2 clears CLOEXEC unless already at 3, so handle that case too. */
-        if (channel[1] != 3 && dup2(channel[1], 3) != 3)
-            _exit(126);
-        if (fcntl(3, F_SETFD, 0) < 0)
-            _exit(126);
-        for (fd = 4; fd < max_fd; fd++)
-            close(fd);
-        /* Reset all inherited handlers before unblocking signals. */
-        for (fd = 1; fd < NSIG; fd++)
-            if (fd != SIGKILL && fd != SIGSTOP)
-                signal(fd, SIG_DFL);
-        close(STDIN_FILENO);
-        if (open("/dev/null", O_RDONLY) != STDIN_FILENO)
-            _exit(126);
-        sigemptyset(&empty);
-        /* Keep reload pending across exec until the helper subscribes. */
-        sigaddset(&empty, SIGHUP);
-        sigprocmask(SIG_SETMASK, &empty, NULL);
-        if (helper_path[0] != '\0')
-            execv(helper_path, helper_args);
-#ifdef PG_IROH_LAB
-        else
-        {
-            close(3);
-            execl("/bin/sleep", "pg-iroh-dummy", "infinity", (char *) NULL);
-        }
-#endif
-        _exit(127);
-    }
-    close(channel[1]);
-    helper_status = channel[0];
-    helper = child;
-    generation++;
-    elog(LOG, MODULE_NAME " lifecycle event=child_forked generation=%lu pid=%d", generation, (int) helper);
+    if (helper_config_valid())
+        launch_helper(helper_args);
 }
 
 void
