@@ -95,6 +95,10 @@ typedef struct HelperStatsSample
     uint64 sum_bits;
 } HelperStatsSample;
 
+/* PGIS0001 carries 28 u64 words after its 8-byte header: 232 bytes in all. */
+StaticAssertDecl(sizeof(HelperStatsSample) == 28 * sizeof(uint64),
+                 "HelperStatsSample must hold exactly the 28 PGIS0001 words");
+
 /* Only the supervisor writes; SQL observes its current-generation startup signal. */
 typedef struct ReadinessSnapshot
 {
@@ -391,7 +395,8 @@ read_status_word(const unsigned char **cursor)
     return value;
 }
 
-/* PGIS0001 payload in wire order. The caller checks the header and size. */
+/* PGIS0001 payload in wire order. The caller checks the header and size.
+ * Keep in sync with transport/src/status.rs. Never cast wire to a C struct. */
 static HelperStatsSample
 decode_sample(const unsigned char *cursor)
 {

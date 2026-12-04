@@ -96,10 +96,11 @@ impl Status {
                 };
                 // PGIS0001 wire order matches publish_packet in src/pg_iroh.c.
                 let header_words = [sequence, sample_ms, u64::from(open), u64::from(required)];
-                let words = header_words
-                    .into_iter()
-                    .chain(relay_words)
-                    .chain(events.snapshot());
+                // Fixed slices panic on any length drift instead of zero-filling.
+                let mut words = [0u64; 28];
+                words[..4].copy_from_slice(&header_words);
+                words[4..9].copy_from_slice(&relay_words);
+                words[9..].copy_from_slice(&events.snapshot());
                 let mut packet = [0u8; 232];
                 packet[..8].copy_from_slice(b"PGIS0001");
                 for (chunk, value) in packet[8..].chunks_exact_mut(8).zip(words) {
