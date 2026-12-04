@@ -144,7 +144,14 @@ impl ServerTarget {
         let admitted = AdmittedConnection { conn, permit };
         let _path_observation = PathObservation::new(&admitted.conn.0);
 
-        let streams = self.serve_streams(&admitted, first_grant, setup_started, allowed);
+        let streams = self.serve_streams(
+            &admitted,
+            peer,
+            grant_mode,
+            first_grant,
+            setup_started,
+            allowed,
+        );
         if let Some(session) = session {
             tokio::select! {
                 biased;
@@ -156,9 +163,13 @@ impl ServerTarget {
         }
     }
 
+    /// `grant_mode` is decided once at the handshake by `serve_connection`, which
+    /// also proved the first grant; every later stream follows the same mode.
     async fn serve_streams(
         &self,
         admitted: &AdmittedConnection,
+        peer: EndpointId,
+        grant_mode: bool,
         mut first_grant: Option<(StreamAbort, Session)>,
         setup_started: Instant,
         allowed: &Arc<Policy>,
@@ -166,8 +177,6 @@ impl ServerTarget {
         let mut streams = JoinSet::new();
         let mut first_started = Some(setup_started);
         let mut idle_deadline = setup_started + self.limits.setup;
-        let peer = admitted.conn.0.remote_id();
-        let grant_mode = admitted.conn.0.alpn() == grants::ALPN;
         loop {
             while streams.try_join_next().is_some() {
                 if streams.is_empty() {
