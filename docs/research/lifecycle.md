@@ -93,6 +93,14 @@ The first SQL attempt failed and is not a pass. Separate container exec launches
 
 **What it means / limits.** Bounded cycles, not a leak soak. Descriptor counts are OS-level, not a count of every Tokio or Iroh task. TCP teardown stops a backend only through the client-connection check (set to 200 ms here); it is not a PostgreSQL CancelRequest. Policy publications wait for acknowledgement but not for old backend cleanup. No simultaneous file publications, helper restarts, cancellation reserve, memory pressure, public relay, NAT, HA or managed-provider claim.
 
+## Fast shutdown during a tunneled COPY
+
+**What we did.** The installed direct smoke ran on PostgreSQL 18 on Linux with one idle TLS session and one transaction in `COPY FROM STDIN`. The fixture observed both backends through a local control connection before requesting fast shutdown and kept the forwarder alive until both clients exited.
+
+**What happened.** In the initial run the COPY client exceeded a five-second wait after PostgreSQL stopped. In three repeats with a shared 60-second test deadline, both clients reported failure within 10.025 to 10.040 seconds after the stop command returned. After each restart the table contained only the previously committed row.
+
+**What it means / limits.** Fast shutdown rolled back the interrupted transaction. Client-visible disconnect took longer than cluster shutdown on this direct path. The measurement does not isolate the timer responsible or cover relays, smart shutdown, or loss of a commit acknowledgement.
+
 ## Open items
 
 - Relay fallback and failure, half-closes and a lost `COMMIT` response need coverage. Never replay SQL on a replacement session.
