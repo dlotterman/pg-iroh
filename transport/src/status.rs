@@ -70,35 +70,40 @@ impl Status {
             loop {
                 interval.tick().await;
                 sequence = sequence.saturating_add(1);
-                // PGIS0001: 8-byte header then LE u64 words, matching src/pg_iroh.c:
-                // 0 sequence, 1 monotonic ms, 2 open, 3 required, 4 known,
-                // 5 homes, 6 connected, 7 errors, 8 auth denied, 9 accepted,
-                // 10..=13 rejections (peer/pending/global/peer cap), 14..=15
-                // bytes (backend/peer), 16..=25 buckets, 26 count, 27 f64 sum bits.
-                let mut fields = [0u64; 28];
-                fields[0] = sequence;
                 let mut now: libc::timespec = unsafe { std::mem::zeroed() };
                 if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
                     continue;
                 }
-                fields[1] = now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000;
-                fields[2] = u64::from(!ep.is_closed());
-                fields[3] = u64::from(required);
-                if !ep.is_closed() {
+                let sample_ms = now.tv_sec as u64 * 1000 + now.tv_nsec as u64 / 1_000_000;
+                let open = !ep.is_closed();
+                let relay_words = if open {
                     let relays = ep.home_relay_status().get();
-                    fields[4] = u64::from(!required || !relays.is_empty());
-                    fields[5] = relays.len() as u64;
-                    fields[6] = relays.iter().filter(|s| s.is_connected()).count() as u64;
-                    fields[7] = relays.iter().filter(|s| s.last_error().is_some()).count() as u64;
-                    fields[8] = relays
+                    let connected = relays.iter().filter(|s| s.is_connected()).count();
+                    let errors = relays.iter().filter(|s| s.last_error().is_some()).count();
+                    let denied = relays
                         .iter()
                         .filter(|s| s.auth_denied_reason().is_some())
-                        .count() as u64;
-                }
-                fields[9..].copy_from_slice(&events.snapshot());
+                        .count();
+                    [
+                        u64::from(!required || !relays.is_empty()),
+                        relays.len() as u64,
+                        connected as u64,
+                        errors as u64,
+                        denied as u64,
+                    ]
+                } else {
+                    [0; 5]
+                };
+                // PGIS0001 wire order matches publish_packet in src/pg_iroh.c.
+                let header_words = [sequence, sample_ms, u64::from(open), u64::from(required)];
+                // Fixed slices panic on any length drift instead of zero-filling.
+                let mut words = [0u64; 28];
+                words[..4].copy_from_slice(&header_words);
+                words[4..9].copy_from_slice(&relay_words);
+                words[9..].copy_from_slice(&events.snapshot());
                 let mut packet = [0u8; 232];
                 packet[..8].copy_from_slice(b"PGIS0001");
-                for (chunk, value) in packet[8..].chunks_exact_mut(8).zip(fields) {
+                for (chunk, value) in packet[8..].chunks_exact_mut(8).zip(words) {
                     chunk.copy_from_slice(&value.to_le_bytes());
                 }
                 unsafe {
