@@ -75,13 +75,33 @@ static int relay_timeout_ms = 20000;
 static int keepalive_interval_ms = 1000;
 
 #ifndef PG_IROH_LAB
+typedef struct HelperStatsSample
+{
+    uint64 sequence;
+    uint64 sample_ms;
+    uint64 open;
+    uint64 relay_required;
+    uint64 relay_known;
+    uint64 homes;
+    uint64 connected;
+    uint64 errors;
+    uint64 auth_denied;
+    uint64 accepted;
+    uint64 rejected[4];
+    uint64 bytes_backend;
+    uint64 bytes_peer;
+    uint64 buckets[10];
+    uint64 count;
+    uint64 sum_bits;
+} HelperStatsSample;
+
 /* Only the supervisor writes; SQL observes its current-generation startup signal. */
 typedef struct ReadinessSnapshot
 {
     slock_t mutex;
     bool ready;
     bool sampled;
-    uint64 fields[28];
+    HelperStatsSample sample;
     int64 generation;
     TimestampTz observed;
 } ReadinessSnapshot;
@@ -178,7 +198,7 @@ pg_iroh_stats(PG_FUNCTION_ARGS)
     }
     /* Read after copying: publication may be newer than an earlier clock read. */
     now = monotonic_ms();
-    values[2] = BoolGetDatum(copy.sampled && now >= copy.fields[1] && now - copy.fields[1] <= 3000);
+    values[2] = BoolGetDatum(copy.sampled && now >= copy.sample.sample_ms && now - copy.sample.sample_ms <= 3000);
     values[3] = BoolGetDatum(copy.sampled && !DatumGetBool(values[2]));
     if (!copy.sampled)
     {
@@ -188,18 +208,23 @@ pg_iroh_stats(PG_FUNCTION_ARGS)
     {
         values[0] = Int64GetDatum(copy.generation);
         values[1] = TimestampTzGetDatum(copy.observed);
-        for (i = 0; i < 3; i++) values[4+i] = BoolGetDatum(copy.fields[2+i]);
-        for (i = 0; i < 4; i++) values[7+i] = Int64GetDatum(copy.fields[5+i]);
-        values[11] = unsigned_numeric(copy.fields[9]);
-        for (i = 0; i < 4; i++) rejects[i] = unsigned_numeric(copy.fields[10+i]);
+        values[4] = BoolGetDatum(copy.sample.open);
+        values[5] = BoolGetDatum(copy.sample.relay_required);
+        values[6] = BoolGetDatum(copy.sample.relay_known);
+        values[7] = Int64GetDatum(copy.sample.homes);
+        values[8] = Int64GetDatum(copy.sample.connected);
+        values[9] = Int64GetDatum(copy.sample.errors);
+        values[10] = Int64GetDatum(copy.sample.auth_denied);
+        values[11] = unsigned_numeric(copy.sample.accepted);
+        for (i = 0; i < 4; i++) rejects[i] = unsigned_numeric(copy.sample.rejected[i]);
         values[12] = PointerGetDatum(construct_array(rejects, 4, NUMERICOID, -1, false, TYPALIGN_INT));
-        values[13] = unsigned_numeric(copy.fields[14]);
-        values[14] = unsigned_numeric(copy.fields[15]);
-        for (i = 0; i < 10; i++) { buckets[i] = unsigned_numeric(copy.fields[16+i]); bounds[i] = Float8GetDatum(limits[i]); }
+        values[13] = unsigned_numeric(copy.sample.bytes_backend);
+        values[14] = unsigned_numeric(copy.sample.bytes_peer);
+        for (i = 0; i < 10; i++) { buckets[i] = unsigned_numeric(copy.sample.buckets[i]); bounds[i] = Float8GetDatum(limits[i]); }
         values[15] = PointerGetDatum(construct_array(bounds, 10, FLOAT8OID, 8, FLOAT8PASSBYVAL, TYPALIGN_DOUBLE));
         values[16] = PointerGetDatum(construct_array(buckets, 10, NUMERICOID, -1, false, TYPALIGN_INT));
-        values[17] = unsigned_numeric(copy.fields[26]);
-        memcpy(&sum, &copy.fields[27], 8);
+        values[17] = unsigned_numeric(copy.sample.count);
+        memcpy(&sum, &copy.sample.sum_bits, 8);
         values[18] = Float8GetDatum(sum);
     }
     PG_RETURN_DATUM(HeapTupleGetDatum(heap_form_tuple(BlessTupleDesc(desc), values, nulls)));
@@ -353,44 +378,88 @@ clear_helper_status(void)
 }
 
 #ifndef PG_IROH_LAB
+/* Decode one little-endian PGIS0001 word, independent of host alignment. */
+static uint64
+read_status_word(const unsigned char **cursor)
+{
+    uint64 value = 0;
+    int i;
+
+    for (i = 0; i < 8; i++)
+        value |= (uint64) (*cursor)[i] << (8 * i);
+    *cursor += 8;
+    return value;
+}
+
+/* PGIS0001 payload in wire order. The caller checks the header and size. */
+static HelperStatsSample
+decode_sample(const unsigned char *cursor)
+{
+    HelperStatsSample sample;
+    int i;
+
+    sample.sequence = read_status_word(&cursor);
+    sample.sample_ms = read_status_word(&cursor);
+    sample.open = read_status_word(&cursor);
+    sample.relay_required = read_status_word(&cursor);
+    sample.relay_known = read_status_word(&cursor);
+    sample.homes = read_status_word(&cursor);
+    sample.connected = read_status_word(&cursor);
+    sample.errors = read_status_word(&cursor);
+    sample.auth_denied = read_status_word(&cursor);
+    sample.accepted = read_status_word(&cursor);
+    for (i = 0; i < 4; i++)
+        sample.rejected[i] = read_status_word(&cursor);
+    sample.bytes_backend = read_status_word(&cursor);
+    sample.bytes_peer = read_status_word(&cursor);
+    for (i = 0; i < 10; i++)
+        sample.buckets[i] = read_status_word(&cursor);
+    sample.count = read_status_word(&cursor);
+    sample.sum_bits = read_status_word(&cursor);
+    return sample;
+}
+
 static bool
 publish_packet(const unsigned char *packet, ssize_t length, bool live)
 {
-    /* PGIS0001: 8-byte header, then LE u64 words:
-     * 0 sequence, 1 monotonic ms, 2 open, 3 relay required, 4 known,
-     * 5 homes, 6 connected, 7 errors, 8 auth denied, 9 accepted,
-     * 10..13 rejections (peer/pending/global/peer cap), 14..15 bytes
-     * (backend/peer), 16..25 cumulative buckets, 26 count, 27 f64 sum bits.
-     * Keep in sync with transport/src/status.rs. Never cast wire to a C struct. */
-    uint64 fields[28], now = monotonic_ms();
+    HelperStatsSample sample;
+    uint64 now = monotonic_ms();
     double sum;
     siginfo_t info = {0};
     TimestampTz observed;
-    int i, j;
-    if (length != 232 || memcmp(packet, "PGIS0001", 8) != 0) return false;
-    for (i = 0; i < 28; i++)
-    {
-        fields[i] = 0;
-        for (j = 0; j < 8; j++) fields[i] |= (uint64) packet[8 + i*8 + j] << (j*8);
-    }
-    memcpy(&sum, &fields[27], 8);
-    if (!fields[0] || fields[0] <= last_sequence || fields[1] < last_sample_ms ||
-        fields[1] > now || now - fields[1] > 3000 ||
-        fields[2] > 1 || fields[3] > 1 || fields[4] > 1 ||
-        fields[5] > 64 || fields[6] > fields[5] || fields[7] > fields[5] || fields[8] > fields[5] ||
-        (!fields[2] && (fields[4] || fields[5])) ||
-        (!fields[3] && fields[5]) ||
-        (fields[2] && fields[4] != (!fields[3] || fields[5] > 0)) ||
-        !isfinite(sum) || sum < 0 || (fields[26] == 0 && sum != 0)) return false;
-    for (i = 16; i < 26; i++)
-        if (fields[i] > fields[26] || (i > 16 && fields[i] < fields[i-1])) return false;
-    if (!live || waitid(P_PID, helper, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid != 0) return true;
-    last_sequence = fields[0]; last_sample_ms = fields[1];
-    observed = GetCurrentTimestamp() - (int64) (now - fields[1]) * 1000;
+    int i;
+
+    if (length != 232 || memcmp(packet, "PGIS0001", 8) != 0)
+        return false;
+
+    sample = decode_sample(packet + 8);
+    memcpy(&sum, &sample.sum_bits, 8);
+    if (!sample.sequence || sample.sequence <= last_sequence || sample.sample_ms < last_sample_ms ||
+        sample.sample_ms > now || now - sample.sample_ms > 3000)
+        return false;
+
+    if (sample.open > 1 || sample.relay_required > 1 || sample.relay_known > 1 ||
+        sample.homes > 64 || sample.connected > sample.homes || sample.errors > sample.homes ||
+        sample.auth_denied > sample.homes ||
+        (!sample.open && (sample.relay_known || sample.homes)) ||
+        (!sample.relay_required && sample.homes) ||
+        (sample.open && sample.relay_known != (!sample.relay_required || sample.homes > 0)))
+        return false;
+
+    if (!isfinite(sum) || sum < 0 || (sample.count == 0 && sum != 0))
+        return false;
+    for (i = 0; i < 10; i++)
+        if (sample.buckets[i] > sample.count || (i > 0 && sample.buckets[i] < sample.buckets[i - 1]))
+            return false;
+    if (!live || waitid(P_PID, helper, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid != 0)
+        return true;
+    last_sequence = sample.sequence;
+    last_sample_ms = sample.sample_ms;
+    observed = GetCurrentTimestamp() - (int64) (now - sample.sample_ms) * 1000;
     if (readiness != NULL)
     {
         SpinLockAcquire(&readiness->mutex);
-        memcpy(readiness->fields, fields, sizeof(fields));
+        readiness->sample = sample;
         readiness->generation = helper_epoch;
         readiness->observed = observed;
         readiness->sampled = true;
