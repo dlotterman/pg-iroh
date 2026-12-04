@@ -93,6 +93,26 @@ The first SQL attempt failed and is not a pass. Separate container exec launches
 
 **What it means / limits.** Bounded cycles, not a leak soak. Descriptor counts are OS-level, not a count of every Tokio or Iroh task. TCP teardown stops a backend only through the client-connection check (set to 200 ms here); it is not a PostgreSQL CancelRequest. Policy publications wait for acknowledgement but not for old backend cleanup. No simultaneous file publications, helper restarts, cancellation reserve, memory pressure, public relay, NAT, HA or managed-provider claim.
 
+## Fast shutdown during a tunneled COPY
+
+**What we did.** The installed direct smoke ran on PostgreSQL 18 on Linux with one idle TLS session and one transaction in `COPY FROM STDIN`. The fixture observed both backends through a local control connection before requesting fast shutdown and kept the forwarder alive until both clients exited.
+
+**What happened.** The initial five-second wait expired. We then measured each client from the return of the stop command, polling both processes every 10 ms. Each row below covers two fresh clusters with the same settings applied to the server and forwarder.
+
+| QUIC idle (s) | Stream drain (s) | COPY client exit (s) | Idle client exit (s) |
+| ---: | ---: | ---: | ---: |
+| 10 | 10 | 10.003–10.009 | 10.003–10.009 |
+| 4 | 10 | 4.011 both runs | 4.011 both runs |
+| 16 | 10 | 16.006–16.008 | 16.006–16.008 |
+| 10 | 3 | 10.005–10.010 | 10.005–10.010 |
+| 10 | 18 | 10.003–10.005 | 10.003–10.005 |
+
+Both clients exited within the same polling interval in every run. All ten restarts preserved only the previously committed row.
+
+**What it means / limits.** Client-visible disconnect followed the QUIC idle timeout across this direct-path fast shutdown. Changing the stream drain timeout alone had no observable effect. The experiment used one forwarder and matched endpoint settings. Relay paths, asymmetric settings, smart shutdown, and a lost commit acknowledgement remain untested.
+
+To reproduce inside the installed PG18 smoke environment, run `python3 test/package/direct.py` for the default and pass `--idle-ms` or `--drain-ms` for each override. The fixture writes both client times to `test-results/package-direct/results.json` and uses a shared 60-second observation deadline.
+
 ## Open items
 
 - Relay fallback and failure, half-closes and a lost `COMMIT` response need coverage. Never replay SQL on a replacement session.

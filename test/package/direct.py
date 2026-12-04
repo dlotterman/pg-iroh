@@ -4,6 +4,8 @@
 Requires root, the postgres user, OpenSSL and the package installed by check.sh.
 Never run against an existing cluster. Output contains logs/results, never keys.
 """
+from contextlib import contextmanager
+import argparse
 import json
 import os
 from pathlib import Path
@@ -44,7 +46,28 @@ def port(kind):
         return s.getsockname()[1]
 
 
+@contextmanager
+def open_psql(command, env):
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True) as client:
+        try:
+            yield client
+        finally:
+            if client.poll() is None:
+                client.kill()
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--idle-ms', type=int, help='override QUIC idle timeout on both endpoints')
+    parser.add_argument('--drain-ms', type=int, help='override stream drain timeout on both endpoints')
+    args = parser.parse_args()
+    settings = {name: value for name, value in (
+        ('idle_timeout_ms', args.idle_ms), ('drain_timeout_ms', args.drain_ms)
+    ) if value is not None}
+    forward_options = []
+    for name, value in settings.items():
+        forward_options.extend(['--' + name.replace('_', '-'), str(value)])
     if os.geteuid() != 0:
         raise RuntimeError('run only as root inside a disposable CI/container environment')
     OUT.mkdir(parents=True, exist_ok=True)
@@ -65,14 +88,60 @@ def main():
         def pg(*args, **kwargs):
             return run('su', 'postgres', '-c', shlex.join([str(x) for x in args]), **kwargs)
 
-        def sql(query, tunnel=False, wrong_password=False, wrong_host=False, check=True):
+        def psql_command(tunnel=False, wrong_host=False):
             conn = (f'host={"wrong.invalid" if wrong_host else "smoke.local"} hostaddr=127.0.0.1 '
                     f'port={localport} sslmode=verify-full sslrootcert={root}/ca.pem '
                     'channel_binding=require connect_timeout=3') if tunnel else f'host={tmp} port={pgport}'
+            return [str(BIN / 'psql'), '-XAtw', '-v', 'ON_ERROR_STOP=1',
+                    conn + ' dbname=postgres user=postgres']
+
+        def sql(query, tunnel=False, wrong_password=False, wrong_host=False, check=True):
             env = dict(os.environ, PGPASSWORD='incorrect' if wrong_password else password,
                        PGOPTIONS='-c statement_timeout=5000')
-            return run(str(BIN / 'psql'), '-XAtw', '-v', 'ON_ERROR_STOP=1',
-                       conn + ' dbname=postgres user=postgres', input=query + '\n', env=env, check=check, timeout=10)
+            return run(*psql_command(tunnel, wrong_host), input=query + '\n',
+                       env=env, check=check, timeout=10)
+
+        def stop_during_copy():
+            command = psql_command(tunnel=True)
+            env = dict(os.environ, PGPASSWORD=password)
+            # Keep stdin open on both clients until PostgreSQL has stopped.
+            with open_psql(command, dict(env, PGAPPNAME='smoke_idle')) as idle, \
+                 open_psql(command, dict(env, PGAPPNAME='smoke_copy')) as copying:
+                copying.stdin.write('BEGIN;\nINSERT INTO smoke_value VALUES (99);\n'
+                                    'COPY smoke_value FROM STDIN;\n100\n')
+                copying.stdin.flush()
+                wait(lambda: sql("""
+                    SELECT EXISTS (SELECT FROM pg_stat_activity
+                                   WHERE application_name = 'smoke_idle' AND state = 'idle')
+                       AND EXISTS (SELECT FROM pg_stat_progress_copy p
+                                   JOIN pg_stat_activity a USING (pid)
+                                   WHERE a.application_name = 'smoke_copy'
+                                     AND p.relid = 'smoke_value'::regclass)
+                """).stdout.strip() == 't')
+                pg(BIN / 'pg_ctl', '-D', data, '-w', '-t', '15', '-m', 'fast', 'stop')
+                # psql can still be reading stdin after its backend has exited.
+                # Finish COPY and probe the idle session to surface each disconnect.
+                stopped = time.monotonic()
+                for client, probe in ((copying, '\\.\nCOMMIT;\n'), (idle, 'SELECT 1;\n')):
+                    try:
+                        client.stdin.write(probe)
+                        client.stdin.close()
+                    except BrokenPipeError:
+                        pass
+                exit_times = {}
+                clients = {'copy': copying, 'idle': idle}
+                while len(exit_times) < len(clients):
+                    for name, client in clients.items():
+                        if name not in exit_times and client.poll() is not None:
+                            assert client.returncode != 0, f'{name} session survived shutdown'
+                            exit_times[name] = round(time.monotonic() - stopped, 3)
+                    if len(exit_times) == len(clients):
+                        break
+                    if time.monotonic() - stopped >= 60:
+                        raise RuntimeError(f'client exit deadline expired; observed {exit_times}')
+                    time.sleep(.01)
+                result['client_exit_seconds_by_session'] = exit_times
+                result['client_exit_after_stop_seconds'] = max(exit_times.values())
 
         def start():
             before = log.read_text().count('server_ready') if log.exists() else 0
@@ -116,12 +185,15 @@ pg_iroh.backend_address = '127.0.0.1:{pgport}'
 pg_iroh.backend_source = '127.0.0.2'
 pg_iroh.relay_urls = 'direct'
 """)
+                for name, value in settings.items():
+                    f.write(f'pg_iroh.{name} = {value}\n')
+            result['timeout_overrides_ms'] = settings
             (data / 'pg_hba.conf').write_text('local all all trust\nhostssl all all 127.0.0.2/32 scram-sha-256\nhost all all 0.0.0.0/0 reject\nhost all all ::/0 reject\n')
             start()
             sql(f"ALTER ROLE postgres PASSWORD '{password}';")
             with flog.open('w') as stream:
                 forward = subprocess.Popen([str(helper), 'forward', str(root / 'client.key'),
-                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct'],
+                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct', *forward_options],
                     stdout=stream, stderr=subprocess.STDOUT)
             wait(lambda: 'client_ready' in flog.read_text())
             assert sql('SELECT 42', tunnel=True).stdout.strip() == '42'
@@ -142,17 +214,18 @@ pg_iroh.relay_urls = 'direct'
                           wrong_password_rejected=True, wrong_hostname_rejected=True,
                           drop_preserves_tunnel=True)
             # New forwarder after cluster restart, with the same key and stored data.
+            stop_during_copy()
             forward.terminate()
             forward.wait(timeout=5)
-            pg(BIN / 'pg_ctl', '-D', data, '-w', '-t', '15', '-m', 'fast', 'stop')
             start()
             with flog.open('a') as stream:
                 forward = subprocess.Popen([str(helper), 'forward', str(root / 'client.key'),
-                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct'],
+                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct', *forward_options],
                     stdout=stream, stderr=subprocess.STDOUT)
             wait(lambda: flog.read_text().count('client_ready') == 2)
             assert sql('SELECT n FROM smoke_value', tunnel=True).stdout.strip() == '42'
-            result.update(restart_preserves_data=True, status='passed')
+            result.update(restart_preserves_data=True, interrupted_copy_rolled_back=True,
+                          idle_session_disconnected=True, status='passed')
         except BaseException:
             result['status'] = 'failed'
             raise
