@@ -5,8 +5,10 @@ mod forwarding;
 mod grants;
 #[cfg(feature = "relay-diagnostics")]
 mod relay_diagnostics;
+mod server;
 mod status;
 use admission::{Admission, Permit, Policy};
+use server::serve;
 
 use std::{
     env,
@@ -28,7 +30,7 @@ use iroh::{
 };
 use tokio::{
     io::AsyncWriteExt,
-    net::{TcpListener, TcpSocket, TcpStream},
+    net::{TcpListener, TcpStream},
     sync::Semaphore,
     task::JoinSet,
     time::{Instant, timeout, timeout_at},
@@ -708,178 +710,6 @@ impl ServerState {
     }
 }
 
-async fn serve(
-    status: Option<status::Status>,
-    ep: Endpoint,
-    state: Arc<ServerState>,
-    backend: SocketAddrV4,
-    source: Ipv4Addr,
-    limits: Limits,
-) -> Result<()> {
-    // JoinSet aborts all children on cancellation, and completed tasks are reaped
-    // while accepting. No detached tunnel can retain a permit after server exit.
-    let mut tasks = JoinSet::new();
-    println!(
-        "server_ready endpoint={} max_connections={} max_pending_handshakes={} max_connections_per_peer={} max_streams={} max_streams_per_peer={} setup_timeout_ms={} relay={} version={} launch={LAUNCH} alpn=pg-iroh/1",
-        ep.id(),
-        limits.connections,
-        limits.pending_handshakes,
-        limits.peer_connections,
-        limits.streams,
-        limits.peer_streams,
-        limits.setup.as_millis(),
-        ep.addr()
-            .relay_urls()
-            .next()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "none".into()),
-        env!("CARGO_PKG_VERSION")
-    );
-    if let Some(status) = status {
-        status.send(b'R');
-    }
-    loop {
-        while tasks.try_join_next().is_some() {}
-        let incoming = tokio::select! {
-            incoming = ep.accept() => match incoming { Some(incoming) => incoming, None => break },
-            _ = tasks.join_next(), if !tasks.is_empty() => continue,
-        };
-        let Ok(pending_permit) = state.pending.clone().try_acquire_owned() else {
-            state.policy.events.overloaded();
-            incoming.refuse();
-            continue;
-        };
-        // One total deadline, established before spawning: no reset between phases.
-        let setup_started = Instant::now();
-        let deadline = setup_started + limits.setup;
-        let allowed = state.policy.clone();
-        let admission = state.authenticated.clone();
-        let audience = ep.id();
-        tasks.spawn(async move {
-            let result: Result<()> = async {
-                let pending = pending_permit;
-                let conn = timeout_at(deadline, async {
-                    Ok::<_, anyhow::Error>(TunnelConnection(incoming.accept()?.await?))
-                })
-                .await
-                .context("server handshake deadline exceeded")??;
-                let peer = conn.0.remote_id();
-                let grant_mode=conn.0.alpn()==grants::ALPN;
-                // Grant ALPN authenticates any endpoint; authority arrives on the first
-                // stream. Prove it within the same total deadline while still holding
-                // the pending-handshake permit, so an identity without a valid grant
-                // never occupies authenticated connection capacity.
-                let mut first_grant = if grant_mode {
-                    let (send, recv) = timeout_at(deadline, conn.0.accept_bi())
-                        .await
-                        .context("grant setup deadline exceeded")??;
-                    let mut wire = StreamAbort { send, recv, complete: false };
-                    let session = present_grant(&mut wire.recv, deadline, &allowed, audience, peer).await?;
-                    Some((wire, session))
-                } else {
-                    None
-                };
-                drop(pending);
-                // Check again at authenticated admission; hook policy is not a permit.
-                let permit = (if grant_mode {admission.grant_connection(peer)} else {admission.connection(peer)})
-                    .context("peer denied or connection quota exceeded")?;
-                let session = if grant_mode {None} else {Some(allowed.register(peer, source).context("peer revoked before registration")?)};
-                let admitted = AdmittedConnection { conn, permit };
-                let _path_observation = PathObservation::new(&admitted.conn.0);
-                tokio::select! {
-                    biased;
-                    _ = async { if let Some(s)=&session {s.invalidated().await} else {std::future::pending::<()>().await} } => {
-                        bail!("peer policy revoked");
-                    }
-                    result = async {
-                let mut streams = JoinSet::new();
-                let mut first = true;
-                let mut idle_deadline = deadline;
-                loop {
-                    while streams.try_join_next().is_some() {
-                        if streams.is_empty() { idle_deadline = Instant::now() + limits.idle; }
-                    }
-                    let (mut wire, granted) = if let Some((wire, session)) = first_grant.take() {
-                        (wire, Some(session))
-                    } else {
-                        let (send, recv) = tokio::select! {
-                            result = admitted.conn.0.accept_bi() => result?,
-                            _ = streams.join_next(), if !streams.is_empty() => {
-                                if streams.is_empty() { idle_deadline = Instant::now() + limits.idle; }
-                                continue;
-                            }
-                            _ = tokio::time::sleep_until(idle_deadline), if streams.is_empty() => {
-                                bail!("server stream wait deadline exceeded");
-                            }
-                        };
-                        (StreamAbort { send, recv, complete: false }, None)
-                    };
-                    let started = if first { setup_started } else { Instant::now() };
-                    let stream_deadline = if first { deadline } else { started + limits.setup };
-                    first = false;
-                    // Stream permits bound pending grant parsing per peer and globally.
-                    let Some(stream_permit) = admitted.permit.stream() else {
-                        wire.complete = true;
-                        continue;
-                    };
-                    let session = match (grant_mode, granted) {
-                        (true, Some(session)) => session,
-                        (true, None) => match present_grant(&mut wire.recv, stream_deadline, &allowed, audience, peer).await {
-                            Ok(session) => session,
-                            Err(error) => {
-                                while streams.try_join_next().is_some() {}
-                                // Only live authorized streams keep the connection. A
-                                // stalled or invalid grant otherwise ends it, so lapsed
-                                // authority cannot cycle streams to retain capacity.
-                                if streams.is_empty() { return Err(error); }
-                                allowed.events.ended(&error);
-                                continue;
-                            }
-                        },
-                        (false, _) => match allowed.register(peer, source) {
-                            Some(session) => session,
-                            None => {
-                                wire.complete = true;
-                                continue;
-                            }
-                        },
-                    };
-                    let connection = admitted.conn.0.stable_id();
-                    let events = allowed.events.clone();
-                    streams.spawn(async move {
-                        let _permit = stream_permit;
-                        let result = tokio::select! {
-                            biased;
-                            _ = session.invalidated() => Err(anyhow::anyhow!("peer policy revoked")),
-                            result = async {
-                                let tcp = timeout_at(stream_deadline, async {
-                                    let socket = TcpSocket::new_v4()?;
-                                    socket.bind(SocketAddrV4::new(session.source, 0).into())
-                                        .context("dedicated backend source bind failed")?;
-                                    session.connect(socket, backend.into(), connection).await
-                                }).await.context("server setup deadline exceeded")??;
-                                println!("backend_open peer={peer} connection={connection} local={} remote={}", tcp.local_addr()?, tcp.peer_addr()?);
-                                events.setup_ready(started.elapsed());
-                                bridge_inner(tcp, &mut wire.send, &mut wire.recv, limits.drain, Some(&events)).await
-                            } => result,
-                        };
-                        wire.complete=result.is_ok();
-                        if let Err(error) = result { events.ended(&error); }
-                    });
-                }
-
-                    } => result,
-                }
-            }
-            .await;
-            if let Err(error) = result {
-                allowed.events.ended(&error);
-            }
-        });
-    }
-    bail!("Iroh accept loop closed")
-}
-
 // An instantaneous transport estimate, not an application latency sample.
 fn log_path_rtt(connection: &Connection) {
     for path in connection.paths().iter().filter(|path| path.is_selected()) {
@@ -1410,6 +1240,7 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpSocket;
     #[test]
     fn accept_recovery_classifies_errors_and_bounds_retry_and_logs() {
         for code in [
