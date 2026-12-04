@@ -4,7 +4,7 @@
 Requires root, the postgres user, OpenSSL and the package installed by check.sh.
 Never run against an existing cluster. Output contains logs/results, never keys.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import argparse
 import json
 import os
@@ -19,6 +19,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'test-results/package-direct'
+SHUTDOWN_NOTICE_SECONDS = 3
 BIN = Path(os.environ.get('PG_BINDIR', '/usr/lib/postgresql/18/bin'))
 
 
@@ -55,6 +56,10 @@ def open_psql(command, env):
         finally:
             if client.poll() is None:
                 client.kill()
+            # Popen's exit closes stdin; a probe left buffered after the
+            # backend vanished must not turn a passing run into a failure.
+            with suppress(BrokenPipeError):
+                client.stdin.close()
 
 
 def main():
@@ -142,6 +147,10 @@ def main():
                     time.sleep(.01)
                 result['client_exit_seconds_by_session'] = exit_times
                 result['client_exit_after_stop_seconds'] = max(exit_times.values())
+                # The helper closes its endpoint on SIGTERM, so clients must not
+                # wait for the QUIC idle timeout (10 s by default) to notice.
+                assert max(exit_times.values()) < SHUTDOWN_NOTICE_SECONDS, \
+                    f'clients noticed shutdown only after {exit_times}; expected under {SHUTDOWN_NOTICE_SECONDS} s'
 
         def start():
             before = log.read_text().count('server_ready') if log.exists() else 0
