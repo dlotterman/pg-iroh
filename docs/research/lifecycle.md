@@ -109,9 +109,17 @@ The first SQL attempt failed and is not a pass. Separate container exec launches
 
 Both clients exited within the same polling interval in every run. All ten restarts preserved only the previously committed row.
 
-**What it means / limits.** Client-visible disconnect followed the QUIC idle timeout across this direct-path fast shutdown. Changing the stream drain timeout alone had no observable effect. The experiment used one forwarder and matched endpoint settings. Relay paths, asymmetric settings, smart shutdown, and a lost commit acknowledgement remain untested.
+**What it means / limits.** Client-visible disconnect followed the QUIC idle timeout across this direct-path fast shutdown. Changing the stream drain timeout alone had no observable effect. The cause was the helper: it took `SIGTERM` with the default action and exited without sending QUIC `CONNECTION_CLOSE`, so each forwarder noticed only when its idle timer fired (#13). The experiment used one forwarder and matched endpoint settings. Relay paths, asymmetric settings, smart shutdown, and a lost commit acknowledgement remain untested.
 
 To reproduce inside the installed PG18 smoke environment, run `python3 test/package/direct.py` for the default and pass `--idle-ms` or `--drain-ms` for each override. The fixture writes both client times to `test-results/package-direct/results.json` and uses a shared 60-second observation deadline.
+
+## Closing connections on SIGTERM
+
+**What we did.** The helper now handles `SIGTERM` in its server modes. It stops accepting, aborts its tunnel tasks and closes the endpoint within one second, then exits 0. We reran the installed PG18 direct smoke with default timeouts, which now fails if either client takes 3 seconds or more to notice the stop.
+
+**What happened.** In one run, both the COPY client and the idle client exited within the first 10 ms polling interval after the stop command returned. Previously they took about 10 seconds. Both helper stops logged `shutdown signal=terminate` and `exit_code=0`, and neither reached the one-second close limit. The interrupted transaction still rolled back.
+
+**What it means / limits.** Peers now learn of a planned stop from the server rather than from their idle timer. This covers stops through `SIGTERM` only. A crash, `SIGKILL` or host loss still leaves peers waiting for the idle timeout. Relay paths were not rerun.
 
 ## Open items
 

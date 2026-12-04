@@ -38,6 +38,9 @@ use tokio::{
 
 const ALPN: &[u8] = b"pg-iroh/1";
 const LAUNCH: &str = "supervised-v3";
+/// Bound on closing the endpoint after SIGTERM. The PostgreSQL worker sends
+/// SIGKILL about 2 s after SIGTERM, so finish well inside that window.
+const SHUTDOWN_CLOSE: Duration = Duration::from_millis(1000);
 
 #[derive(Clone, Copy, Debug)]
 struct Limits {
@@ -1087,6 +1090,11 @@ async fn main() -> Result<()> {
             // so reload during startup is pending rather than process-fatal.
             let mut reload =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+            // SIGTERM is not blocked across exec, so it stays fatal until this
+            // subscription. Afterwards it closes connections before exiting, so
+            // peers see CONNECTION_CLOSE instead of waiting for the idle timeout.
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             unsafe {
                 let mut mask = std::mem::zeroed();
                 ensure!(
@@ -1116,18 +1124,29 @@ async fn main() -> Result<()> {
                     allowed.events.clone(),
                 )
             });
-            let serving = serve(
+            let closing = ep.clone();
+            let mut serving = Box::pin(serve(
                 status,
                 ep,
                 ServerState::new(allowed.clone(), config.limits),
                 backend,
                 source,
                 config.limits,
-            );
-            tokio::pin!(serving);
+            ));
             loop {
                 tokio::select! {
                     result = &mut serving => { result?; break; }
+                    signal = terminate.recv() => {
+                        ensure!(signal.is_some(), "terminate signal stream closed");
+                        println!("shutdown signal=terminate");
+                        // Dropping the accept loop aborts every tunnel task, which
+                        // resets its streams and closes its backend socket.
+                        drop(serving);
+                        if timeout(SHUTDOWN_CLOSE, closing.close()).await.is_err() {
+                            eprintln!("shutdown endpoint_close=timeout limit_ms={}", SHUTDOWN_CLOSE.as_millis());
+                        }
+                        return Ok(());
+                    }
                     signal = reload.recv() => {
                         ensure!(signal.is_some(), "reload signal stream closed");
                         if let Some(path) = &policy_path {
