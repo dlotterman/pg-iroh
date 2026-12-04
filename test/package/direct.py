@@ -5,6 +5,7 @@ Requires root, the postgres user, OpenSSL and the package installed by check.sh.
 Never run against an existing cluster. Output contains logs/results, never keys.
 """
 from contextlib import contextmanager
+import argparse
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,16 @@ def open_psql(command, env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--idle-ms', type=int, help='override QUIC idle timeout on both endpoints')
+    parser.add_argument('--drain-ms', type=int, help='override stream drain timeout on both endpoints')
+    args = parser.parse_args()
+    settings = {name: value for name, value in (
+        ('idle_timeout_ms', args.idle_ms), ('drain_timeout_ms', args.drain_ms)
+    ) if value is not None}
+    forward_options = []
+    for name, value in settings.items():
+        forward_options.extend(['--' + name.replace('_', '-'), str(value)])
     if os.geteuid() != 0:
         raise RuntimeError('run only as root inside a disposable CI/container environment')
     OUT.mkdir(parents=True, exist_ok=True)
@@ -117,10 +128,20 @@ def main():
                         client.stdin.close()
                     except BrokenPipeError:
                         pass
-                for client in (copying, idle):
-                    client.wait(timeout=max(0, stopped + 60 - time.monotonic()))
-                    assert client.returncode != 0, 'tunneled session survived shutdown'
-                result['client_exit_after_stop_seconds'] = round(time.monotonic() - stopped, 3)
+                exit_times = {}
+                clients = {'copy': copying, 'idle': idle}
+                while len(exit_times) < len(clients):
+                    for name, client in clients.items():
+                        if name not in exit_times and client.poll() is not None:
+                            assert client.returncode != 0, f'{name} session survived shutdown'
+                            exit_times[name] = round(time.monotonic() - stopped, 3)
+                    if len(exit_times) == len(clients):
+                        break
+                    if time.monotonic() - stopped >= 60:
+                        raise RuntimeError(f'client exit deadline expired; observed {exit_times}')
+                    time.sleep(.01)
+                result['client_exit_seconds_by_session'] = exit_times
+                result['client_exit_after_stop_seconds'] = max(exit_times.values())
 
         def start():
             before = log.read_text().count('server_ready') if log.exists() else 0
@@ -164,12 +185,15 @@ pg_iroh.backend_address = '127.0.0.1:{pgport}'
 pg_iroh.backend_source = '127.0.0.2'
 pg_iroh.relay_urls = 'direct'
 """)
+                for name, value in settings.items():
+                    f.write(f'pg_iroh.{name} = {value}\n')
+            result['timeout_overrides_ms'] = settings
             (data / 'pg_hba.conf').write_text('local all all trust\nhostssl all all 127.0.0.2/32 scram-sha-256\nhost all all 0.0.0.0/0 reject\nhost all all ::/0 reject\n')
             start()
             sql(f"ALTER ROLE postgres PASSWORD '{password}';")
             with flog.open('w') as stream:
                 forward = subprocess.Popen([str(helper), 'forward', str(root / 'client.key'),
-                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct'],
+                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct', *forward_options],
                     stdout=stream, stderr=subprocess.STDOUT)
             wait(lambda: 'client_ready' in flog.read_text())
             assert sql('SELECT 42', tunnel=True).stdout.strip() == '42'
@@ -196,7 +220,7 @@ pg_iroh.relay_urls = 'direct'
             start()
             with flog.open('a') as stream:
                 forward = subprocess.Popen([str(helper), 'forward', str(root / 'client.key'),
-                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct'],
+                    f'127.0.0.1:{localport}', server, f'127.0.0.1:{udpport}', '--relay-urls', 'direct', *forward_options],
                     stdout=stream, stderr=subprocess.STDOUT)
             wait(lambda: flog.read_text().count('client_ready') == 2)
             assert sql('SELECT n FROM smoke_value', tunnel=True).stdout.strip() == '42'
