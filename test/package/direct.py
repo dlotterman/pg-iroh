@@ -4,6 +4,7 @@
 Requires root, the postgres user, OpenSSL and the package installed by check.sh.
 Never run against an existing cluster. Output contains logs/results, never keys.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -44,6 +45,17 @@ def port(kind):
         return s.getsockname()[1]
 
 
+@contextmanager
+def open_psql(command, env):
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True) as client:
+        try:
+            yield client
+        finally:
+            if client.poll() is None:
+                client.kill()
+
+
 def main():
     if os.geteuid() != 0:
         raise RuntimeError('run only as root inside a disposable CI/container environment')
@@ -65,14 +77,50 @@ def main():
         def pg(*args, **kwargs):
             return run('su', 'postgres', '-c', shlex.join([str(x) for x in args]), **kwargs)
 
-        def sql(query, tunnel=False, wrong_password=False, wrong_host=False, check=True):
+        def psql_command(tunnel=False, wrong_host=False):
             conn = (f'host={"wrong.invalid" if wrong_host else "smoke.local"} hostaddr=127.0.0.1 '
                     f'port={localport} sslmode=verify-full sslrootcert={root}/ca.pem '
                     'channel_binding=require connect_timeout=3') if tunnel else f'host={tmp} port={pgport}'
+            return [str(BIN / 'psql'), '-XAtw', '-v', 'ON_ERROR_STOP=1',
+                    conn + ' dbname=postgres user=postgres']
+
+        def sql(query, tunnel=False, wrong_password=False, wrong_host=False, check=True):
             env = dict(os.environ, PGPASSWORD='incorrect' if wrong_password else password,
                        PGOPTIONS='-c statement_timeout=5000')
-            return run(str(BIN / 'psql'), '-XAtw', '-v', 'ON_ERROR_STOP=1',
-                       conn + ' dbname=postgres user=postgres', input=query + '\n', env=env, check=check, timeout=10)
+            return run(*psql_command(tunnel, wrong_host), input=query + '\n',
+                       env=env, check=check, timeout=10)
+
+        def stop_during_copy():
+            command = psql_command(tunnel=True)
+            env = dict(os.environ, PGPASSWORD=password)
+            # Keep stdin open on both clients until PostgreSQL has stopped.
+            with open_psql(command, dict(env, PGAPPNAME='smoke_idle')) as idle, \
+                 open_psql(command, dict(env, PGAPPNAME='smoke_copy')) as copying:
+                copying.stdin.write('BEGIN;\nINSERT INTO smoke_value VALUES (99);\n'
+                                    'COPY smoke_value FROM STDIN;\n100\n')
+                copying.stdin.flush()
+                wait(lambda: sql("""
+                    SELECT EXISTS (SELECT FROM pg_stat_activity
+                                   WHERE application_name = 'smoke_idle' AND state = 'idle')
+                       AND EXISTS (SELECT FROM pg_stat_progress_copy p
+                                   JOIN pg_stat_activity a USING (pid)
+                                   WHERE a.application_name = 'smoke_copy'
+                                     AND p.relid = 'smoke_value'::regclass)
+                """).stdout.strip() == 't')
+                pg(BIN / 'pg_ctl', '-D', data, '-w', '-t', '15', '-m', 'fast', 'stop')
+                # psql can still be reading stdin after its backend has exited.
+                # Finish COPY and probe the idle session to surface each disconnect.
+                stopped = time.monotonic()
+                for client, probe in ((copying, '\\.\nCOMMIT;\n'), (idle, 'SELECT 1;\n')):
+                    try:
+                        client.stdin.write(probe)
+                        client.stdin.close()
+                    except BrokenPipeError:
+                        pass
+                for client in (copying, idle):
+                    client.wait(timeout=max(0, stopped + 60 - time.monotonic()))
+                    assert client.returncode != 0, 'tunneled session survived shutdown'
+                result['client_exit_after_stop_seconds'] = round(time.monotonic() - stopped, 3)
 
         def start():
             before = log.read_text().count('server_ready') if log.exists() else 0
@@ -142,9 +190,9 @@ pg_iroh.relay_urls = 'direct'
                           wrong_password_rejected=True, wrong_hostname_rejected=True,
                           drop_preserves_tunnel=True)
             # New forwarder after cluster restart, with the same key and stored data.
+            stop_during_copy()
             forward.terminate()
             forward.wait(timeout=5)
-            pg(BIN / 'pg_ctl', '-D', data, '-w', '-t', '15', '-m', 'fast', 'stop')
             start()
             with flog.open('a') as stream:
                 forward = subprocess.Popen([str(helper), 'forward', str(root / 'client.key'),
@@ -152,7 +200,8 @@ pg_iroh.relay_urls = 'direct'
                     stdout=stream, stderr=subprocess.STDOUT)
             wait(lambda: flog.read_text().count('client_ready') == 2)
             assert sql('SELECT n FROM smoke_value', tunnel=True).stdout.strip() == '42'
-            result.update(restart_preserves_data=True, status='passed')
+            result.update(restart_preserves_data=True, interrupted_copy_rolled_back=True,
+                          idle_session_disconnected=True, status='passed')
         except BaseException:
             result['status'] = 'failed'
             raise
